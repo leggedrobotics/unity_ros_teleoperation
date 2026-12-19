@@ -86,11 +86,11 @@
       "hash": "8bcd901b561a92cd0ebb9736b47d141120aa22f7"
     },
     "com.leggedrobotics.uvgros": {
-      "version": "git@github.com:leggedrobotics/uvgRTP_ros_unity.git#0bf967ee31dbe4ab9710ac517554ff1561486529",
+      "version": "git@github.com:leggedrobotics/uvgRTP_ros_unity.git#5e3c3c2e4ccafd6d89ebd43fe1910c57f6138fb4",
       "depth": 0,
       "source": "git",
       "dependencies": {},
-      "hash": "0bf967ee31dbe4ab9710ac517554ff1561486529"
+      "hash": "5e3c3c2e4ccafd6d89ebd43fe1910c57f6138fb4"
     },
     "com.meta.xr.sdk.core": {
       "version": "205.0.0",
