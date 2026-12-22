@@ -89,7 +89,6 @@ Material:
     - _BumpScale: 1
     - _ClearCoatMask: 0
     - _ClearCoatSmoothness: 0
-    - _ColorAuto: 0
     - _ColorIntensity: 0
     - _ColorRGB: 0
     - _Cull: 2

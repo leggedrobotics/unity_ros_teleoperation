@@ -5,13 +5,10 @@ using RosMessageTypes.Sensor;
 using RosMessageTypes.Std;
 using Unity.Robotics.ROSTCPConnector;
 using TMPro;
-using UnityEngine.UI;
 using UnityEngine.Rendering;
 using Unity.VisualScripting;
 using GaussianSplatting.Runtime;
 using Unity.Mathematics;
-using System.Linq;
-using RSL.Core;
 
 namespace RSL.Sensors.Lidar
 {
@@ -34,14 +31,6 @@ namespace RSL.Sensors.Lidar
             if (GUILayout.Button("Refresh Topics"))
             {
                 myScript.RefreshTopics();
-            }
-            if (GUILayout.Button("Select 0"))
-            {
-                myScript.OnTopicSelect(0);
-            }
-            if (GUILayout.Button("Select 1"))
-            {
-                myScript.OnTopicSelect(1);
             }
             if (GUILayout.Button("Set color to RGB"))
             {
@@ -117,30 +106,20 @@ namespace RSL.Sensors.Lidar
         public bool useTF = true;
         public float scale = 1.0f;
         public int maxPts = 300_000;
-        public int maxPointFields = 16;
         public int displayPts = 10;
         public int sides = 3;
         private RenderParams renderParams;
         public VizType vizType = VizType.Lidar;
 
-        public ColorMode colorMode = ColorMode.RGB;
+        public ColorMode colorMode = ColorMode.Intensity;
         public Color intensityMin = Color.black;
         public Color intensityMax = Color.white;
-        public float pointMin = 0.0f;
-        public float pointMax = 10.0f;
 
-        public TMPro.TMP_InputField pointMinInput;
-        public TMPro.TMP_InputField pointMaxInput;
-        public bool autoIntensityRange = true;
-        public int colorOffset = 3;
-
-        public Slider densitySlider;
-        public Slider sizeSlider;
-        public Dropdown colorModeDropdown;
-
-        public Dropdown colorFieldDropdown;
-
-        public Dropdown vizTypeDropdown;
+        /// <summary>Dropdown captions, in ColorMode / VizType order.</summary>
+        // Public and static so the UI Toolkit viewer panel's dropdowns offer
+        // these without restating them (and drifting from the enum they index).
+        public static readonly string[] ColorModeNames = { "RGB", "Intensity", "Z" };
+        public static readonly string[] VizTypeNames = { "Lidar", "RGBD Mesh", "RGBD", "Splat" };
 
         public TextMeshProUGUI debugText;
         public TextMeshProUGUI topicText;
@@ -194,38 +173,7 @@ namespace RSL.Sensors.Lidar
             _intensityKeyword = new LocalKeyword(renderParams.material.shader, "COLOR_INTENSITY");
             _zKeyword = new LocalKeyword(renderParams.material.shader, "COLOR_Z");
 
-            if (colorModeDropdown != null)
-            {
-                colorModeDropdown.ClearOptions();
-                List<string> colorOptions = new List<string>
-                {
-                    "RGB",
-                    "Intensity"
-                };
-                colorModeDropdown.AddOptions(colorOptions);
-                colorModeDropdown.onValueChanged.AddListener(OnColorSelect);
-                colorModeDropdown.value = (int) colorMode;
-            }
-
-            if (colorFieldDropdown != null)
-            {
-                colorFieldDropdown.ClearOptions();
-                colorFieldDropdown.onValueChanged.AddListener(OnColorFieldSelect);
-            }
-
-            if (vizTypeDropdown != null)
-            {
-                vizTypeDropdown.ClearOptions();
-                List<string> vizOptions = new List<string>
-                {
-                    "Lidar",
-                    "RGBD Mesh",
-                    "RGBD",
-                    "Splat"
-                };
-                vizTypeDropdown.AddOptions(vizOptions);
-                vizTypeDropdown.onValueChanged.AddListener(OnVizTypeSelect);
-            }
+            SetColorMode(renderParams.material, _intensityKeyword);
 
             splatRendererObj = Instantiate(splatRendererPrefab);
             splatRendererObj.SetActive(false);
@@ -233,13 +181,6 @@ namespace RSL.Sensors.Lidar
             debugText?.SetText("--");
 
             RefreshTopics();
-            if (topicDropdown != null && densitySlider != null && sizeSlider != null)
-            {
-                topicDropdown.onValueChanged.AddListener(OnTopicSelect);
-                densitySlider.onValueChanged.AddListener(OnDensityChange);
-                sizeSlider.onValueChanged.AddListener(OnSizeChange);
-                densitySlider.value = (float)displayPts / maxPts;
-            }
 
             if ((_lidarSpawner = GetComponent<LidarSpawner>()) != null)
             {
@@ -343,9 +284,6 @@ namespace RSL.Sensors.Lidar
             {
                 displayPts = 0;
             }
-
-            pointMinInput?.SetTextWithoutNotify(pointMin.ToString());
-            pointMaxInput?.SetTextWithoutNotify(pointMax.ToString());
         }
 
         private void OnDestroy()
@@ -379,24 +317,6 @@ namespace RSL.Sensors.Lidar
             }
         }
 
-        private void UpdateColorFieldNames(PointCloud2Msg pointCloud)
-        {
-            // Extract field names from the message
-            List<string> newValues = new List<string>(pointCloud.fields.Length);
-            foreach (var f in pointCloud.fields)
-            {
-                newValues.Add(f.name);
-            }
-
-            if (!colorFieldDropdown.options.Select(option => option.text).SequenceEqual(newValues))
-            {
-                colorFieldDropdown.ClearOptions();
-                colorFieldDropdown.AddOptions(newValues);
-                colorFieldDropdown.value = Mathf.Clamp(colorOffset, 0, newValues.Count - 1);
-                colorFieldDropdown.RefreshShownValue();
-            }
-        }
-
         public void OnPointcloud(PointCloud2Msg pointCloud)
         {
             if (_parent == null || _parent.name != pointCloud.header.frame_id)
@@ -406,9 +326,7 @@ namespace RSL.Sensors.Lidar
             if (pointCloud.data.Length == 0) return;
 
             int fields = pointCloud.fields.Length;
-            int point_step = (int) pointCloud.point_step;
-            point_step = vizType.GetSize();
-            UpdateColorFieldNames(pointCloud);
+            uint point_step = pointCloud.point_step;
 
             if (vizType == VizType.Splat)
             {
@@ -458,44 +376,7 @@ namespace RSL.Sensors.Lidar
                 GaussianSplatRenderer renderer = splatRendererObj.GetComponent<GaussianSplatRenderer>();
                 renderer.m_Asset = asset;
             } else {
-                byte[] pointData = LidarUtils.ExtractData(pointCloud, displayPts, vizType, colorOffset, out _numPts);
-                if (colorOffset >= 0 && colorOffset + sizeof(float) <= point_step)
-                {
-                    float minValue = float.PositiveInfinity;
-                    float maxValue = float.NegativeInfinity;
-
-                    for (int i = 0; i < _numPts; i++)
-                    {
-                        float value = System.BitConverter.ToSingle(pointData, i * 16 + 12); // We have x,y,z (12 bytes) followed by the color field (4 bytes)
-                        if (float.IsNaN(value) || float.IsInfinity(value)) continue;
-                        minValue = Mathf.Min(minValue, value);
-                        maxValue = Mathf.Max(maxValue, value);
-                    }
-
-                    if (autoIntensityRange && !float.IsInfinity(minValue) && !float.IsInfinity(maxValue))
-                    {
-
-                        // Debug.Log("Min: " + minValue + ", Max: " + maxValue + ", Range: " + range);
-                        pointMin = minValue;
-                        pointMax = maxValue;
-                        pointMinInput?.SetTextWithoutNotify(pointMin.ToString());
-                        pointMaxInput?.SetTextWithoutNotify(pointMax.ToString());
-                    }
-                    float range = pointMax - pointMin;
-                    if (colorMode == ColorMode.Intensity)
-                    {
-                        // Normalize colours
-                        for (int i = 0; i < _numPts; i++)
-                        {
-                            int colorIndex = i * 16 + 12; // Index of the color field in the point data
-                            float value = System.BitConverter.ToSingle(pointData, colorIndex); // We have x,y,z (12 bytes) followed by the color field (4 bytes)
-                            value = (value - pointMin) / range;
-
-                            value.writeToByteArray(pointData, colorIndex);
-                        }   
-                    }
-                }
-                _ptData.SetData(pointData);
+                _ptData.SetData(LidarUtils.ExtractData(pointCloud, displayPts, vizType, out _numPts));
             }
 
             string txt;
@@ -538,25 +419,6 @@ namespace RSL.Sensors.Lidar
             Debug.Log("Subscribed to " + topic);
         }
 
-        public void OnTopicSelect(int value)
-        {
-            if (value < 0 || value >= topicDropdown.options.Count)
-            {
-                Debug.LogWarning("Invalid topic selected: " + value);
-                return;
-            }
-
-            string selectedTopic = topicDropdown.options[value].text;
-            if (selectedTopic == "None")
-            {
-                OnTopicChange(null);
-            }
-            else
-            {
-                OnTopicChange(selectedTopic);
-            }
-        }
-
         public void OnDensityChange(float density)
         {
             displayPts = (int)(density * maxPts);
@@ -570,7 +432,10 @@ namespace RSL.Sensors.Lidar
 
         public void OnColorSelect(int value)
         {
-            if (value < 0 || value >= colorModeDropdown.options.Count)
+            // Bounds-checked against the NAME LIST rather than a dropdown's own
+            // option count, so this does not depend on any particular widget
+            // existing (there is no uGUI dropdown left to reach through).
+            if (value < 0 || value >= ColorModeNames.Length)
             {
                 Debug.LogWarning("Invalid color mode selected: " + value);
                 return;
@@ -584,25 +449,11 @@ namespace RSL.Sensors.Lidar
                 ColorMode.Z => _zKeyword,
                 _ => _intensityKeyword // Default to intensity if something goes wrong
             });
-            OnValidate();
-        }
-
-        public void OnColorFieldSelect(int value)
-        {
-            if (value < 0 || value >= colorFieldDropdown.options.Count)
-            {
-                Debug.LogWarning("Invalid color field selected: " + value);
-                return;
-            }
-            Debug.Log("Wow value is " + value);
-            colorOffset = value;
-            Debug.Log("New value is " + colorOffset);
-            OnValidate();
         }
 
         public void OnVizTypeSelect(int value)
         {
-            if (value < 0 || value >= vizTypeDropdown.options.Count)
+            if (value < 0 || value >= VizTypeNames.Length)
             {
                 Debug.LogWarning("Invalid viz type selected: " + value);
                 return;
@@ -617,38 +468,6 @@ namespace RSL.Sensors.Lidar
             else
             {
                 splatRendererObj.SetActive(false);
-            }
-        }
-
-        public void ToggleAutoIntensity()
-        {
-            autoIntensityRange = !autoIntensityRange;
-            OnValidate();
-        }
-
-        public void OnPointMaxChange(string maxStr)
-        {
-            if (float.TryParse(maxStr, out float max))
-            {
-                pointMax = max;
-                OnValidate();
-            }
-            else
-            {
-                Debug.LogWarning("Invalid max point value: " + maxStr);
-            }
-        }
-
-        public void OnPointMinChange(string minStr)
-        {
-            if (float.TryParse(minStr, out float min))
-            {
-                pointMin = min;
-                OnValidate();
-            }
-            else
-            {
-                Debug.LogWarning("Invalid min point value: " + minStr);
             }
         }
 

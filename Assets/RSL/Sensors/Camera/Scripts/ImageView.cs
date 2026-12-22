@@ -62,11 +62,7 @@ namespace RSL.Sensors.Camera
     [System.Serializable]
     public class ImageView : RSL.Core.SensorStream
     {
-        public GameObject topMenu;
         public TMPro.TextMeshProUGUI nameText;
-        public Sprite untracked;
-        public Sprite tracked;
-        public Sprite headTracked;
         public ComputeShader debayer;
         public Material material;
 
@@ -74,9 +70,22 @@ namespace RSL.Sensors.Camera
         protected Transform _Img;
 
         protected GameObject _frustrum;
-        protected Image _icon;
         protected GameObject _root;
-        protected Sprite[] icons;
+
+        // Replaces the old uGUI TopMenu GameObject's own active state as the
+        // "is the options menu open" flag -- TopMenu itself is gone (it was
+        // dead uGUI weight once its buttons/dropdown/tracking icon were all
+        // retired in favour of the UI Toolkit options menu). ImageViewerPanel
+        // polls this instead of a GameObject's activeSelf.
+        protected bool _menuOpen;
+        public bool MenuOpen => _menuOpen;
+
+        // Exposes _trackingState (SensorStream, protected) so
+        // ImageViewerPanel can reflect it onto the Track button's own
+        // is-track-1/is-track-2 classes -- replaces the old uGUI tracking
+        // icon TopMenu used to own (Track/Image/Image, swapped via a
+        // Sprite[] this class no longer needs).
+        public int TrackingState => _trackingState;
 
         public enum DebayerMode
         {
@@ -89,13 +98,6 @@ namespace RSL.Sensors.Camera
 
         public DebayerMode debayerType = DebayerMode.GRBG;
 
-        private Texture2D _tempTextureBuffer;
-        private int _tempTextureWidth = -1;
-        private int _tempTextureHeight = -1;
-
-        [SerializeField] private bool _useTextureCompression = true;
-        [SerializeField] private bool _downscaleLarge4K = false;
-
         void Awake()
         {
             _msgType = "sensor_msgs/Image";
@@ -103,8 +105,6 @@ namespace RSL.Sensors.Camera
             _ros = ROSConnection.GetOrCreateInstance();
             nameText.text = "None";
 
-            icons = new Sprite[] { untracked, headTracked, tracked };
-            _icon = topMenu.transform.Find("Track/Image/Image").GetComponent<Image>();
             _Img = transform.Find("Img");
             material = _Img.GetComponent<MeshRenderer>().material;
 
@@ -118,7 +118,7 @@ namespace RSL.Sensors.Camera
         {
             topicDropdown.onValueChanged.AddListener(OnSelect);
             topicDropdown.gameObject.SetActive(false);
-            topMenu.SetActive(false);
+            _menuOpen = false;
 
             RefreshTopics();
         }
@@ -186,12 +186,6 @@ namespace RSL.Sensors.Camera
         {
             if (topicName != null)
                 _ros.Unsubscribe(topicName);
-
-            if (_tempTextureBuffer != null)
-                Destroy(_tempTextureBuffer);
-
-            if (_texture2D != null)
-                _texture2D.Release();
         }
 
         protected override void UpdateTopics(Dictionary<string, string> topics)
@@ -219,13 +213,20 @@ namespace RSL.Sensors.Camera
             if (options.Count == 1)
             {
                 Debug.LogWarning("No image topics found!");
-                return;
             }
-            topicDropdown.ClearOptions();
 
-            topicDropdown.AddOptions(options);
+            // Guarded, not an early return like before: a viewer ported to UI
+            // Toolkit still needs the list even when the uGUI dropdown itself
+            // is gone, and TopicsChanged below has to fire either way -- it is
+            // how that panel learns the options exist at all.
+            if (topicDropdown != null)
+            {
+                topicDropdown.ClearOptions();
+                topicDropdown.AddOptions(options);
+                topicDropdown.value = Mathf.Min(_lastSelected, options.Count - 1);
+            }
 
-            topicDropdown.value = Mathf.Min(_lastSelected, options.Count - 1);
+            RaiseTopicsChanged(options);
         }
 
         public override void ToggleTrack(int newState)
@@ -233,8 +234,6 @@ namespace RSL.Sensors.Camera
             _trackingState = newState;
 
             _trackingState = _trackingState % 3;
-
-            _icon.sprite = icons[_trackingState];
 
             if (_trackingState == 0 && transform.parent != null && transform.parent.name != "odom")
             {
@@ -260,11 +259,21 @@ namespace RSL.Sensors.Camera
         {
             ToggleTrack(_trackingState + 1);
             topicDropdown.gameObject.SetActive(false);
-            topMenu.SetActive(false);
+            _menuOpen = false;
         }
 
-        public void Flip()
+        // Virtual now, not a bare no-op: PanoImageStreamer used to declare its
+        // OWN same-named non-virtual Flip() (a real implementation, since a
+        // sphere is happy to have its quad's localScale.x negated), which C#
+        // resolves by the reference's STATIC type for a non-virtual method --
+        // a plain ImageView-typed call would have silently run THIS empty
+        // no-op even when the real object was a PanoImageStreamer. Making
+        // this virtual and Pano's an override fixes dispatch properly, and
+        // gives the base (CameraViewer's own) case the same real behaviour
+        // Pano already had, instead of leaving it a no-op forever.
+        public virtual void Flip()
         {
+            _Img.localScale = new Vector3(-_Img.localScale.x, _Img.localScale.y, _Img.localScale.z);
         }
 
         public void ScaleUp()
@@ -277,11 +286,15 @@ namespace RSL.Sensors.Camera
             transform.localScale *= 0.9f;
         }
 
+        // Flips _menuOpen directly -- this used to toggle topicDropdown's own
+        // active state as the "is the menu open" flag (topicDropdown is the
+        // OLD uGUI dropdown, permanently retired now), so every other tap set
+        // it back to active again, right alongside the new UI Toolkit
+        // TopicDropdown. _menuOpen is what ImageViewerPanel actually polls.
         public virtual void OnClick()
         {
             RefreshTopics();
-            topicDropdown.gameObject.SetActive(!topicDropdown.gameObject.activeSelf);
-            topMenu.gameObject.SetActive(topicDropdown.gameObject.activeSelf);
+            _menuOpen = !_menuOpen;
         }
 
         public override void OnTopicChange(string topic)
@@ -298,7 +311,7 @@ namespace RSL.Sensors.Camera
                 material.SetTexture("_BaseMap", null);
 
                 topicDropdown.gameObject.SetActive(false);
-                topMenu.SetActive(false);
+                _menuOpen = false;
                 return;
             }
 
@@ -313,7 +326,7 @@ namespace RSL.Sensors.Camera
                 _ros.Subscribe<ImageMsg>(topicName, OnImage);
             }
             topicDropdown.gameObject.SetActive(false);
-            topMenu.SetActive(false);
+            _menuOpen = false;
         }
 
         public virtual void OnSelect(int value)
@@ -335,18 +348,10 @@ namespace RSL.Sensors.Camera
 
         protected virtual void SetupTex(int width = 2, int height = 2)
         {
-            if (_texture2D == null || _texture2D.width != width || _texture2D.height != height)
+            if (_texture2D == null)
             {
-                if (_texture2D != null)
-                    _texture2D.Release();
-
-                GraphicsFormat format = _useTextureCompression ?
-                    GraphicsFormat.B8G8R8A8_SRGB :
-                    GraphicsFormat.R8G8B8A8_UNorm;
-
-                _texture2D = new RenderTexture(width, height, 0, format);
+                _texture2D = new RenderTexture(width, height, 0, GraphicsFormat.R8G8B8A8_UNorm);
                 _texture2D.enableRandomWrite = true;
-                _texture2D.autoGenerateMips = false;
                 _texture2D.Create();
                 material.SetTexture("_BaseMap", _texture2D);
             }
@@ -370,6 +375,13 @@ namespace RSL.Sensors.Camera
             System.IO.File.WriteAllBytes(Application.dataPath + "/../" + filename + ".png", bytes);
         }
 
+        // Resizes the mesh quad's aspect by hand -- overridden by
+        // PanoImageStreamer to a no-op (its sphere always looks right
+        // regardless of aspect). StereoStreamer has its own same-named
+        // non-virtual method instead of overriding this one (a completely
+        // separate method -- see ImageViewerPanel's note on why Flip used
+        // to need reflection for the same reason, now fixed for Flip but
+        // still true here).
         protected virtual void Resize()
         {
             if (_texture2D == null) return;
@@ -401,33 +413,26 @@ namespace RSL.Sensors.Camera
 
             try
             {
-                if (_tempTextureBuffer == null)
-                    _tempTextureBuffer = new Texture2D(2, 2);
-
-                ImageConversion.LoadImage(_tempTextureBuffer, msg.data);
-                _tempTextureBuffer.Apply();
-
-                int imgWidth = _tempTextureBuffer.width;
-                int imgHeight = _tempTextureBuffer.height;
-
-                if (_downscaleLarge4K && imgWidth > 2048)
-                {
-                    _tempTextureBuffer = DownsampleTexture(_tempTextureBuffer, 2048);
-                }
-
-                SetupTex(_tempTextureBuffer.width, _tempTextureBuffer.height);
+                Texture2D _input = new Texture2D(2, 2);
+                ImageConversion.LoadImage(_input, msg.data);
+                _input.Apply();
+                SetupTex(_input.width, _input.height);
 
                 if (debayerType == DebayerMode.None)
                 {
-                    Graphics.Blit(_tempTextureBuffer, _texture2D);
-                    Resize();
+                    RenderTexture.active = _texture2D;
+                    Graphics.Blit(_input, _texture2D);
+                    RenderTexture.active = null;
                     return;
                 }
 
+                // debayer the image using compute shader
                 debayer.SetInt("mode", (int)debayerType);
-                debayer.SetTexture(0, "Input", _tempTextureBuffer);
+                debayer.SetTexture(0, "Input", _input);
                 debayer.SetTexture(0, "Result", _texture2D);
-                debayer.Dispatch(0, _tempTextureBuffer.width / 2, _tempTextureBuffer.height / 2, 1);
+                debayer.Dispatch(0, _input.width / 2, _input.height / 2, 1);
+
+                Destroy(_input);
 
                 Resize();
             }
@@ -439,61 +444,26 @@ namespace RSL.Sensors.Camera
 
         void OnImage(ImageMsg msg)
         {
+            SetupTex((int)msg.width, (int)msg.height);
             ParseHeader(msg.header);
 
             try
             {
-                int imgWidth = (int)msg.width;
-                int imgHeight = (int)msg.height;
+                Texture2D temp = new Texture2D((int)msg.width, (int)msg.height, GetTextureFormat(msg.encoding), false);
+                temp.LoadRawTextureData(msg.data);
+                temp.Apply();
+                RenderTexture.active = _texture2D;
+                Graphics.Blit(temp, _texture2D);
+                RenderTexture.active = null;
+                Destroy(temp);
 
-                if (_tempTextureBuffer == null || _tempTextureWidth != imgWidth || _tempTextureHeight != imgHeight)
-                {
-                    if (_tempTextureBuffer != null)
-                        Destroy(_tempTextureBuffer);
-                    _tempTextureBuffer = new Texture2D(imgWidth, imgHeight, GetTextureFormat(msg.encoding), false);
-                    _tempTextureWidth = imgWidth;
-                    _tempTextureHeight = imgHeight;
-                }
 
-                _tempTextureBuffer.LoadRawTextureData(msg.data);
-                _tempTextureBuffer.Apply();
-
-                if (_downscaleLarge4K && imgWidth > 2048)
-                {
-                    _tempTextureBuffer = DownsampleTexture(_tempTextureBuffer, 2048);
-                }
-
-                SetupTex(_tempTextureBuffer.width, _tempTextureBuffer.height);
-                Graphics.Blit(_tempTextureBuffer, _texture2D);
             }
             catch (System.Exception e)
             {
                 Debug.LogError(e);
             }
             Resize();
-        }
-
-        private Texture2D DownsampleTexture(Texture2D source, int maxDimension = 2048)
-        {
-            if (source.width <= maxDimension && source.height <= maxDimension)
-                return source;
-
-            float scale = (float)maxDimension / Mathf.Max(source.width, source.height);
-            int newWidth = Mathf.RoundToInt(source.width * scale);
-            int newHeight = Mathf.RoundToInt(source.height * scale);
-
-            RenderTexture rt = RenderTexture.GetTemporary(newWidth, newHeight, 0, RenderTextureFormat.Default);
-            Graphics.Blit(source, rt);
-
-            Texture2D result = new Texture2D(newWidth, newHeight, TextureFormat.RGB24, false);
-            RenderTexture.active = rt;
-            result.ReadPixels(new Rect(0, 0, newWidth, newHeight), 0, 0);
-            result.Apply();
-            RenderTexture.active = null;
-            RenderTexture.ReleaseTemporary(rt);
-
-            Destroy(source);
-            return result;
         }
 
         public static TextureFormat GetTextureFormat(string rosEncoding)
